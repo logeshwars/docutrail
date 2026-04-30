@@ -21,10 +21,16 @@ docutrail/api/routes/jobs.py
 docutrail/api/routes/stream.py
 docutrail/core/__init__.py
 docutrail/core/analyzer.py
+docutrail/core/auth.py
+docutrail/core/crawler.py
 docutrail/core/docusaurus_writer.py
+docutrail/core/explorer.py
 docutrail/core/extractor.py
 docutrail/core/flow_runner.py
 docutrail/core/mdx_generator.py
 docutrail/core/patch_engine.py
+docutrail/core/prompts.py
 docutrail/core/providers.py
 docutrail/core/review_loop.py
+docutrail/core/screenshot.py
+docutrail/core/site_intelligence.py

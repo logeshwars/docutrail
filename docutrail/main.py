@@ -240,15 +240,9 @@ async def _run_async(
 ) -> None:
     from playwright.async_api import async_playwright
 
-    from docutrail.core.analyzer import analyze_steps
     from docutrail.core.auth import build_browser_context
     from docutrail.core.docusaurus_writer import write_to_docusaurus
-    from docutrail.core.extractor import extract_page_snapshot
-    from docutrail.core.flow_runner import run_flow
-    from docutrail.core.mdx_generator import generate_mdx
-    from docutrail.core.patch_engine import save_revision
     from docutrail.core.providers import get_model, validate_api_key
-    from docutrail.core.review_loop import run_review_loop
 
     _print_banner()
     validate_api_key(provider)
@@ -281,105 +275,65 @@ async def _run_async(
         )
         page = await context.new_page()
 
-        # ── Extract ──────────────────────────────────────────────────────
-        with _console.status("[cyan]Extracting DOM…[/cyan]"):
-            try:
-                await page.goto(url, wait_until="networkidle", timeout=30_000)
-            except Exception:
-                await page.goto(url, wait_until="networkidle", timeout=30_000)
-            snapshot = await extract_page_snapshot(page)
+        # ── Load start URL ────────────────────────────────────────────────
+        try:
+            await page.goto(url, wait_until="networkidle", timeout=30_000)
+        except Exception:
+            await page.goto(url, wait_until="networkidle", timeout=30_000)
 
-        _console.print(f"[green]Extracted[/green] {snapshot.title} ({snapshot.url})")
+        page_title: str = await page.title()
+        _console.print(f"[green]Loaded[/green] {page_title} ({url})")
 
-        # ── Phase 1: Explore the full flow ───────────────────────────────
-        # LLM agent navigates the app end-to-end, capturing every page state.
-        # It opens forms, walks wizards, fills required fields with placeholders.
-        # No steps are guessed yet — just raw exploration data.
-        from docutrail.core.explorer import explore_flow, synthesise_steps
-
-        _console.print(f"[cyan]Exploring flow with {provider}/{resolved_model}…[/cyan]")
-        with _console.status("[cyan]Exploring… (LLM navigating the app)[/cyan]"):
-            exploration = await explore_flow(
-                page=page,
-                goal=goal,
-                start_url=url,
-                model=resolved_model,
-                api_base=api_base_url,
-                api_key=custom_api_key,
-            )
-
-        _console.print(
-            f"[green]Explored[/green] {len(exploration.pages)} pages"
-            + (" — flow completed" if exploration.completed else " — partial exploration")
-        )
-
-        # ── Phase 2: Synthesise steps from full exploration context ───────
-        # LLM now has seen every page. It generates accurate steps grounded
-        # in real field names, wizard stage labels, and button text.
-        with _console.status("[cyan]Synthesising steps from exploration…[/cyan]"):
-            steps = await synthesise_steps(
-                result=exploration,
-                model=resolved_model,
-                api_base=api_base_url,
-                api_key=custom_api_key,
-            )
-
-        _print_steps_table(steps)
-
-        confirmed = typer.confirm(f"Proceed with these {len(steps)} steps?", default=True)
-        if not confirmed:
-            _console.print("[yellow]Aborted.[/yellow]")
-            return
-
-        # ── Phase 3: Execute steps for screenshots / verification ─────────
-        # Re-navigate to start URL because exploration left the browser at
-        # an unknown state (wizard partially filled, form open, etc.)
-        with _console.status("[cyan]Reloading start URL for clean execution…[/cyan]"):
-            try:
-                await page.goto(url, wait_until="networkidle", timeout=30_000)
-            except Exception:
-                await page.goto(url, wait_until="networkidle", timeout=30_000)
-
-        states = await _run_flow_with_progress(
-            page, steps, screenshots, out_dir,
-            model=resolved_model, api_base=api_base_url, api_key=custom_api_key, goal=goal,
-        )
-
-        # ── Generate MDX ─────────────────────────────────────────────────
+        # ── Phase 1: Agentic loop — LLM drives the browser end-to-end ────
+        # The LLM reads every page as visible text, decides each action,
+        # screenshots every state, and stops when the full flow is complete.
         import uuid
-        from docutrail.core.analyzer import generate_doc_with_llm
+        from docutrail.core.flow_runner import run_agentic_loop
 
         doc_id = f"guide-{uuid.uuid4().hex[:8]}"
-        # Use first exploration page as the canonical snapshot for title/context
-        page_title = exploration.pages[0].snapshot.title if exploration.pages else snapshot.title
-        page_snapshot = exploration.pages[0].snapshot if exploration.pages else snapshot
+        _console.print(f"\n[bold cyan]Starting agentic loop ({provider}/{resolved_model})…[/bold cyan]")
 
-        with _console.status("[cyan]Generating MDX with AI…[/cyan]"):
-            mdx = await generate_doc_with_llm(
-                page_title, goal, states, resolved_model,
-                api_base=api_base_url, api_key=custom_api_key,
-            )
-            if mdx is None:
-                _console.print("[yellow]LLM doc generation failed, using template.[/yellow]")
-                mdx = generate_mdx(page_title, goal, doc_id, states)
-
-        # ── Interactive review loop ───────────────────────────────────────
-        final_states, final_mdx = await run_review_loop(
-            states=states,
-            mdx=mdx,
-            doc_id=doc_id,
-            goal=goal,
-            snapshot=page_snapshot,
-            model=resolved_model,
-            take_screenshots=screenshots,
-            output_dir=out_dir,
+        step_results = await run_agentic_loop(
             page=page,
+            goal=goal,
+            doc_id=doc_id,
+            model=resolved_model,
+            output_dir=str(out_dir),
+            max_iterations=20,
+            api_base=api_base_url,
+            api_key=custom_api_key,
         )
 
+        # Print loop summary table
+        _print_loop_summary(step_results)
+
+        confirmed = typer.confirm(f"\nGenerate MDX from these {len(step_results)} steps?", default=True)
+        if not confirmed:
+            _console.print("[yellow]Aborted.[/yellow]")
+            await browser.close()
+            return
+
+        # ── Phase 2: Generate MDX from StepResults ────────────────────────
+        from docutrail.core.mdx_generator import generate_mdx_from_steps
+
+        with _console.status("[cyan]Generating MDX with AI…[/cyan]"):
+            mdx = await generate_mdx_from_steps(
+                title=page_title,
+                goal=goal,
+                doc_id=doc_id,
+                step_results=step_results,
+                model=resolved_model,
+                url=url,
+                api_base=api_base_url,
+                api_key=custom_api_key,
+            )
+
+        # ── Phase 3: Write output ─────────────────────────────────────────
+        final_mdx = mdx
         await browser.close()
 
-    if not final_states:
-        _console.print("[yellow]Discarded. No output written.[/yellow]")
+    if not step_results:
+        _console.print("[yellow]No steps captured. No output written.[/yellow]")
         return
 
     # ── Output ───────────────────────────────────────────────────────────
@@ -388,7 +342,7 @@ async def _run_async(
         return
 
     if docusaurus_path:
-        screenshot_paths = [s.screenshot_path for s in final_states if s.screenshot_path]
+        screenshot_paths = [sr.screenshot_path for sr in step_results if sr.screenshot_path]
         try:
             result = write_to_docusaurus(
                 root=Path(docusaurus_path),
@@ -414,19 +368,6 @@ async def _run_async(
         mdx_path = out_dir / f"{doc_id}.mdx"
         mdx_path.write_text(final_mdx, encoding="utf-8")
         _console.print(f"[green]MDX written:[/green] {mdx_path}")
-
-    # ── Save revision history ─────────────────────────────────────────────
-    save_revision(
-        doc_id=doc_id,
-        output_dir=out_dir,
-        feedback_type="initial",
-        changes_summary="Initial documentation generated",
-        affected_steps=[s.step.step_number for s in final_states],
-        url=url,
-        goal=goal,
-        provider=provider,
-    )
-    _console.print("[green]Revision history saved.[/green]")
 
 
 async def _run_flow_with_progress(
@@ -456,6 +397,35 @@ async def _run_flow_with_progress(
     return states
 
 
+def _print_loop_summary(step_results) -> None:
+    """Print a Rich table summarising the agentic loop iterations."""
+    table = Table(title="Agentic Loop Summary", header_style="bold cyan", show_lines=True)
+    table.add_column("#", width=4)
+    table.add_column("Page Description", min_width=30)
+    table.add_column("Wizard Step", width=20)
+    table.add_column("Action", min_width=20)
+    table.add_column("Done", width=6)
+
+    for sr in step_results:
+        wizard_step = ""
+        if sr.wizard_state.is_wizard and sr.wizard_state.step_title:
+            wizard_step = (
+                f"{sr.wizard_state.current_step}/{sr.wizard_state.total_steps} "
+                f"— {sr.wizard_state.step_title}"
+            )
+        action_desc = sr.action_taken.description if sr.action_taken else "—"
+        done_str = "[green]✓[/green]" if sr.is_done else ""
+        table.add_row(
+            str(sr.iteration),
+            sr.page_description[:60],
+            wizard_step or "—",
+            action_desc[:40],
+            done_str,
+        )
+
+    _console.print(table)
+
+
 def _print_steps_table(steps) -> None:
     table = Table(title="Detected Steps", header_style="bold cyan", show_lines=True)
     table.add_column("#", width=4)
@@ -472,6 +442,444 @@ def _print_steps_table(steps) -> None:
         )
 
     _console.print(table)
+
+
+# ── crawl ────────────────────────────────────────────────────────────────────
+
+@app.command()
+def crawl(
+    url: str = typer.Argument(..., help="Base URL of the site to fully document"),
+    provider: str = typer.Option("gemini", "--provider", "-p", help="AI provider"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override model"),
+    max_depth: int = typer.Option(3, "--max-depth", help="BFS depth limit"),
+    max_pages: int = typer.Option(100, "--max-pages", help="Hard page cap for crawl"),
+    docusaurus: Optional[str] = typer.Option(
+        None, "--docusaurus", "-d", help="Path to Docusaurus root"
+    ),
+    output_dir: str = typer.Option(
+        "./docutrail-output", "--output-dir", help="Directory for screenshots and MDX"
+    ),
+    # Auth
+    session: Optional[str] = typer.Option(None, "--session"),
+    storage_state: Optional[str] = typer.Option(None, "--storage-state"),
+    header: Optional[List[str]] = typer.Option(None, "--header"),
+    cookies: Optional[str] = typer.Option(None, "--cookies"),
+    # Custom model
+    base_url: Optional[str] = typer.Option(None, "--base-url"),
+    api_key: Optional[str] = typer.Option(None, "--api-key"),
+) -> None:
+    """Full-site documentation mode: crawl every page, plan docs, generate MDX for each flow."""
+    import os
+    from docutrail.core.auth import parse_header_strings, resolve_storage_state
+
+    resolved_state = resolve_storage_state(url, session, storage_state)
+    parsed_headers = parse_header_strings(header or [])
+    resolved_api_key = api_key or os.environ.get("CUSTOM_API_KEY") or None
+
+    asyncio.run(
+        _crawl_async(
+            url=url,
+            provider=provider,
+            model_override=model,
+            max_depth=max_depth,
+            max_pages=max_pages,
+            docusaurus_path=docusaurus,
+            out_dir=Path(output_dir),
+            storage_state=resolved_state,
+            extra_headers=parsed_headers or None,
+            cookies_path=cookies,
+            api_base_url=base_url,
+            custom_api_key=resolved_api_key,
+        )
+    )
+
+
+async def _crawl_async(
+    url: str,
+    provider: str,
+    model_override: Optional[str],
+    max_depth: int,
+    max_pages: int,
+    docusaurus_path: Optional[str],
+    out_dir: Path,
+    storage_state: Optional[str] = None,
+    extra_headers: Optional[dict] = None,
+    cookies_path: Optional[str] = None,
+    api_base_url: Optional[str] = None,
+    custom_api_key: Optional[str] = None,
+) -> None:
+    from playwright.async_api import async_playwright
+
+    from docutrail.core.auth import build_browser_context
+    from docutrail.core.crawler import crawl_site
+    from docutrail.core.docusaurus_writer import write_sidebars, write_to_docusaurus
+    from docutrail.core.flow_runner import run_agentic_loop
+    from docutrail.core.mdx_generator import generate_mdx_from_steps
+    from docutrail.core.providers import get_model, validate_api_key
+    from docutrail.core.site_intelligence import build_site_map
+
+    _print_banner()
+    validate_api_key(provider)
+    resolved_model = get_model(provider, model_override)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── Phase 1: Crawl all pages ──────────────────────────────────────────
+    _console.print(f"\n[bold cyan]Phase 1: Crawling {url}…[/bold cyan]")
+    pages = await crawl_site(
+        base_url=url,
+        session_path=storage_state,
+        max_depth=max_depth,
+        max_pages=max_pages,
+    )
+    if not pages:
+        _console.print("[red]No pages crawled. Exiting.[/red]")
+        return
+    _console.print(f"[green]Crawled {len(pages)} pages.[/green]")
+
+    # ── Phase 2: Site intelligence → SiteMap + DocPlan ────────────────────
+    _console.print("\n[bold cyan]Phase 2: Analysing site structure…[/bold cyan]")
+    with _console.status("[cyan]Building site map…[/cyan]"):
+        site_map = await build_site_map(
+            pages=pages,
+            model=resolved_model,
+            api_base=api_base_url,
+            api_key=custom_api_key,
+        )
+
+    import json as _json
+    _console.print("\n[bold]Site Map:[/bold]")
+    _console.print_json(_json.dumps({
+        "feature_groups": site_map.feature_groups,
+        "nav_structure": site_map.nav_structure,
+        "doc_plan_count": len(site_map.doc_plan),
+        "docs": [{"id": d.doc_id, "title": d.title, "goal": d.goal} for d in site_map.doc_plan],
+    }, indent=2))
+
+    confirmed = typer.confirm(
+        f"\nProceed with generating {len(site_map.doc_plan)} docs?", default=True
+    )
+    if not confirmed:
+        _console.print("[yellow]Aborted.[/yellow]")
+        return
+
+    # ── Phase 3: Generate MDX per DocSpec ─────────────────────────────────
+    _console.print("\n[bold cyan]Phase 3: Generating documentation…[/bold cyan]")
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        context = await build_browser_context(
+            browser,
+            storage_state=storage_state,
+            extra_headers=extra_headers,
+            cookies_path=cookies_path,
+        )
+
+        for idx, doc_spec in enumerate(site_map.doc_plan, start=1):
+            _console.print(
+                f"\n[bold cyan][{idx}/{len(site_map.doc_plan)}] {doc_spec.title}[/bold cyan]"
+            )
+
+            doc_out_dir = out_dir / doc_spec.doc_id
+            doc_out_dir.mkdir(parents=True, exist_ok=True)
+
+            entry = doc_spec.entry_url or url
+            page = await context.new_page()
+
+            try:
+                await page.goto(entry, wait_until="networkidle", timeout=30_000)
+            except Exception as exc:
+                _console.print(f"[yellow]  Could not load {entry}: {exc}[/yellow]")
+                await page.close()
+                continue
+
+            step_results = await run_agentic_loop(
+                page=page,
+                goal=doc_spec.goal or doc_spec.title,
+                doc_id=doc_spec.doc_id,
+                model=resolved_model,
+                output_dir=str(doc_out_dir),
+                max_iterations=20,
+                api_base=api_base_url,
+                api_key=custom_api_key,
+            )
+            await page.close()
+
+            _print_loop_summary(step_results)
+
+            if not step_results:
+                _console.print("[yellow]  No steps — skipping MDX generation.[/yellow]")
+                continue
+
+            with _console.status("[cyan]  Generating MDX…[/cyan]"):
+                mdx = await generate_mdx_from_steps(
+                    title=doc_spec.title,
+                    goal=doc_spec.goal or doc_spec.title,
+                    doc_id=doc_spec.doc_id,
+                    step_results=step_results,
+                    model=resolved_model,
+                    url=entry,
+                    after_creation_links=doc_spec.after_creation_links,
+                    related_docs=doc_spec.related_docs,
+                    sidebar_position=idx,
+                    api_base=api_base_url,
+                    api_key=custom_api_key,
+                )
+
+            if docusaurus_path:
+                screenshot_paths = [sr.screenshot_path for sr in step_results if sr.screenshot_path]
+                try:
+                    result = write_to_docusaurus(
+                        root=Path(docusaurus_path),
+                        doc_id=doc_spec.doc_id,
+                        mdx=mdx,
+                        screenshot_paths=screenshot_paths,
+                    )
+                    _console.print(f"  [green]Written:[/green] {result['mdx_path']}")
+                except FileNotFoundError as exc:
+                    _console.print(f"  [red]Docusaurus write failed:[/red] {exc}")
+            else:
+                mdx_path = doc_out_dir / f"{doc_spec.doc_id}.mdx"
+                mdx_path.write_text(mdx, encoding="utf-8")
+                _console.print(f"  [green]MDX written:[/green] {mdx_path}")
+
+        await browser.close()
+
+    # ── Phase 4: Write sidebars.js ────────────────────────────────────────
+    if docusaurus_path:
+        _console.print("\n[bold cyan]Phase 4: Updating sidebars.js…[/bold cyan]")
+        write_sidebars(docusaurus_path, site_map)
+
+    _console.print(f"\n[bold green]Done! {len(site_map.doc_plan)} docs generated.[/bold green]")
+
+
+# ── module ───────────────────────────────────────────────────────────────────
+
+@app.command()
+def module(
+    url: str = typer.Argument(..., help="Base URL of the site"),
+    module_name: str = typer.Option(
+        ..., "--module", "-M", help="Module name (e.g. 'Document Stores')"
+    ),
+    provider: str = typer.Option("gemini", "--provider", "-p", help="AI provider"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Override model"),
+    max_depth: int = typer.Option(3, "--max-depth", help="BFS depth limit"),
+    max_pages: int = typer.Option(50, "--max-pages", help="Page cap for module crawl"),
+    output_dir: str = typer.Option(
+        "./docutrail-output", "--output-dir", help="Root output directory"
+    ),
+    # Auth
+    session: Optional[str] = typer.Option(None, "--session"),
+    storage_state: Optional[str] = typer.Option(None, "--storage-state"),
+    header: Optional[List[str]] = typer.Option(None, "--header"),
+    cookies: Optional[str] = typer.Option(None, "--cookies"),
+    # Custom model
+    base_url: Optional[str] = typer.Option(None, "--base-url"),
+    api_key: Optional[str] = typer.Option(None, "--api-key"),
+) -> None:
+    """Generate a complete doc set for a single feature module: overview + how-to guides + references."""
+    import os
+    from docutrail.core.auth import parse_header_strings, resolve_storage_state
+
+    resolved_state = resolve_storage_state(url, session, storage_state)
+    parsed_headers = parse_header_strings(header or [])
+    resolved_api_key = api_key or os.environ.get("CUSTOM_API_KEY") or None
+
+    asyncio.run(
+        _module_async(
+            url=url,
+            module_name=module_name,
+            provider=provider,
+            model_override=model,
+            max_depth=max_depth,
+            max_pages=max_pages,
+            out_dir=Path(output_dir),
+            storage_state=resolved_state,
+            extra_headers=parsed_headers or None,
+            cookies_path=cookies,
+            api_base_url=base_url,
+            custom_api_key=resolved_api_key,
+        )
+    )
+
+
+async def _module_async(
+    url: str,
+    module_name: str,
+    provider: str,
+    model_override: Optional[str],
+    max_depth: int,
+    max_pages: int,
+    out_dir: Path,
+    storage_state: Optional[str] = None,
+    extra_headers: Optional[dict] = None,
+    cookies_path: Optional[str] = None,
+    api_base_url: Optional[str] = None,
+    custom_api_key: Optional[str] = None,
+) -> None:
+    import json as _json
+
+    from playwright.async_api import async_playwright
+
+    from docutrail.core.auth import build_browser_context
+    from docutrail.core.crawler import crawl_site
+    from docutrail.core.flow_runner import run_agentic_loop
+    from docutrail.core.mdx_generator import generate_mdx_from_steps, generate_overview_mdx
+    from docutrail.core.module_planner import plan_module
+    from docutrail.core.providers import get_model, validate_api_key
+
+    _print_banner()
+    validate_api_key(provider)
+    resolved_model = get_model(provider, model_override)
+
+    # ── Phase 1: Crawl pages ──────────────────────────────────────────────
+    _console.print(f"\n[bold cyan]Phase 1: Crawling {url} for module '{module_name}'…[/bold cyan]")
+    pages = await crawl_site(
+        base_url=url,
+        session_path=storage_state,
+        max_depth=max_depth,
+        max_pages=max_pages,
+    )
+    if not pages:
+        _console.print("[red]No pages crawled. Exiting.[/red]")
+        return
+    _console.print(f"[green]Crawled {len(pages)} pages.[/green]")
+
+    # ── Phase 2: Plan module docs ─────────────────────────────────────────
+    _console.print(f"\n[bold cyan]Phase 2: Planning docs for '{module_name}'…[/bold cyan]")
+    with _console.status("[cyan]Building module plan…[/cyan]"):
+        module_plan = await plan_module(
+            module_name=module_name,
+            pages=pages,
+            model=resolved_model,
+            api_base=api_base_url,
+            api_key=custom_api_key,
+        )
+
+    _console.print(f"\n[bold]Module:[/bold] {module_plan.module_name}")
+    _console.print(f"[bold]Folder:[/bold] {module_plan.module_slug}/")
+    _console.print(f"[bold]Docs to generate:[/bold]")
+    for d in module_plan.docs:
+        _console.print(f"  {d.order}. [{d.doc_type}] {d.title}")
+
+    confirmed = typer.confirm(
+        f"\nGenerate {len(module_plan.docs)} docs for '{module_plan.module_name}'?",
+        default=True,
+    )
+    if not confirmed:
+        _console.print("[yellow]Aborted.[/yellow]")
+        return
+
+    # ── Create module folder ──────────────────────────────────────────────
+    module_dir = out_dir / module_plan.module_slug
+    images_dir = module_dir / "images"
+    module_dir.mkdir(parents=True, exist_ok=True)
+    images_dir.mkdir(parents=True, exist_ok=True)
+
+    # Write _category_.json for Docusaurus sidebar
+    category_json = {
+        "label": module_plan.module_name,
+        "position": 1,
+        "link": {"type": "generated-index", "description": module_plan.description},
+    }
+    (module_dir / "_category_.json").write_text(
+        _json.dumps(category_json, indent=2), encoding="utf-8"
+    )
+    _console.print(f"[green]Created:[/green] {module_dir}/_category_.json")
+
+    # ── Phase 3: Generate each doc sequentially ───────────────────────────
+    _console.print(f"\n[bold cyan]Phase 3: Generating documentation…[/bold cyan]")
+
+    for idx, doc_spec in enumerate(module_plan.docs, start=1):
+        _console.print(
+            f"\n[bold cyan][{idx}/{len(module_plan.docs)}] "
+            f"[{doc_spec.doc_type}] {doc_spec.title}[/bold cyan]"
+        )
+
+        # ── Overview: generated from page summaries, no browser ───────
+        if doc_spec.doc_type == "overview":
+            with _console.status("[cyan]Generating overview…[/cyan]"):
+                mdx = await generate_overview_mdx(
+                    module_plan=module_plan,
+                    pages=pages,
+                    model=resolved_model,
+                    api_base=api_base_url,
+                    api_key=custom_api_key,
+                )
+            mdx_path = module_dir / f"{doc_spec.doc_id}.mdx"
+            mdx_path.write_text(mdx, encoding="utf-8")
+            _console.print(f"  [green]Written:[/green] {mdx_path}")
+            continue
+
+        # ── How-to / Reference: browser automation ────────────────────
+        entry = doc_spec.entry_url or url
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            context = await build_browser_context(
+                browser,
+                storage_state=storage_state,
+                extra_headers=extra_headers,
+                cookies_path=cookies_path,
+            )
+            page = await context.new_page()
+
+            try:
+                await page.goto(entry, wait_until="networkidle", timeout=30_000)
+            except Exception as exc:
+                _console.print(f"  [yellow]Could not load {entry}: {exc}[/yellow]")
+                await browser.close()
+                continue
+
+            step_results = await run_agentic_loop(
+                page=page,
+                goal=doc_spec.goal or doc_spec.title,
+                doc_id=doc_spec.doc_id,
+                model=resolved_model,
+                output_dir=str(images_dir),
+                max_iterations=20,
+                api_base=api_base_url,
+                api_key=custom_api_key,
+            )
+            await browser.close()
+
+        _print_loop_summary(step_results)
+
+        if not step_results:
+            _console.print("  [yellow]No steps — skipping MDX generation.[/yellow]")
+            continue
+
+        with _console.status("[cyan]Generating MDX…[/cyan]"):
+            mdx = await generate_mdx_from_steps(
+                title=doc_spec.title,
+                goal=doc_spec.goal or doc_spec.title,
+                doc_id=doc_spec.doc_id,
+                step_results=step_results,
+                model=resolved_model,
+                url=entry,
+                screenshot_base_path="./images",
+                after_creation_links=doc_spec.after_creation_links,
+                related_docs=doc_spec.related_docs,
+                sidebar_position=idx,
+                api_base=api_base_url,
+                api_key=custom_api_key,
+            )
+
+        mdx_path = module_dir / f"{doc_spec.doc_id}.mdx"
+        mdx_path.write_text(mdx, encoding="utf-8")
+        _console.print(f"  [green]Written:[/green] {mdx_path}")
+
+    # ── Summary ───────────────────────────────────────────────────────────
+    _console.print(f"\n[bold green]Done! Module '{module_plan.module_name}' documentation complete.[/bold green]")
+    _console.print(f"[dim]Output: {module_dir}/[/dim]")
+
+    # Print folder structure
+    _console.print("\n[bold]Output structure:[/bold]")
+    _console.print(f"  {module_plan.module_slug}/")
+    _console.print(f"    _category_.json")
+    for d in module_plan.docs:
+        _console.print(f"    {d.doc_id}.mdx")
+    _console.print(f"    images/")
+    _console.print(f"      *.png")
 
 
 # ── preview ──────────────────────────────────────────────────────────────────

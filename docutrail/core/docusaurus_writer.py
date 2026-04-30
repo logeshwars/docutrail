@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
+
+from rich.console import Console
+
+_console = Console()
 
 
 def write_to_docusaurus(
@@ -63,6 +68,32 @@ def write_to_docusaurus(
         "copied_screenshots": copied,
         "sidebar_updated": sidebar_updated,
     }
+
+
+def write_sidebars(docusaurus_root: str, site_map: "SiteMap") -> None:
+    """Generate a complete sidebars.js from a SiteMap.
+
+    Overwrites the existing sidebars.js with a structured sidebar that
+    reflects all feature groups and doc IDs from the site map.
+
+    Args:
+        docusaurus_root: Path to the Docusaurus project root.
+        site_map: :class:`~docutrail.models.SiteMap` produced by site intelligence.
+    """
+    from docutrail.models import SiteMap  # local import to avoid circular
+
+    sidebar: dict = {"docs": []}
+    for feature_group, doc_ids in site_map.nav_structure.items():
+        sidebar["docs"].append({
+            "type": "category",
+            "label": feature_group,
+            "items": doc_ids,
+        })
+
+    path = Path(docusaurus_root) / "sidebars.js"
+    content = f"module.exports = {json.dumps(sidebar, indent=2)};\n"
+    path.write_text(content, encoding="utf-8")
+    _console.print(f"[green]✅ sidebars.js written:[/green] {path}")
 
 
 def _update_sidebar(sidebars_file: Path, doc_id: str) -> bool:

@@ -17,6 +17,7 @@ dependencies = [
     "pydantic",
     "python-dotenv",
     "lxml",
+    "crawl4ai>=0.8.0",
 ]
 
 [project.scripts]

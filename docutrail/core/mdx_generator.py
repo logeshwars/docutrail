@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import List, Optional
 
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 
-from docutrail.models import FlowState
+from docutrail.core.crawler import PageSummary
+from docutrail.models import FlowState, ModulePlan, StepResult
 
 _console = Console()
 
@@ -97,6 +100,146 @@ def generate_mdx(
     ]
 
     return "\n".join(lines)
+
+
+async def generate_mdx_from_steps(
+    title: str,
+    goal: str,
+    doc_id: str,
+    step_results: List[StepResult],
+    model: str,
+    url: str = "",
+    app_context: str = "",
+    screenshot_base_path: str = "/img",
+    after_creation_links: Optional[List[dict]] = None,
+    related_docs: Optional[List[str]] = None,
+    sidebar_position: int = 1,
+    api_base: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> str:
+    """Generate Docusaurus MDX from agentic loop StepResults using the LLM.
+
+    Args:
+        title: Page/doc title.
+        goal: Documentation goal.
+        doc_id: Docusaurus doc ID (used in frontmatter).
+        step_results: Output of ``run_agentic_loop``.
+        model: LiteLLM model string.
+        url: Starting URL of the flow.
+        app_context: Optional app description for extra context.
+        screenshot_base_path: Base path for screenshot ``<img>`` tags.
+        after_creation_links: Cross-links to add in After Creation section.
+        related_docs: Related doc IDs.
+        sidebar_position: Frontmatter sidebar_position value.
+        api_base: Optional custom API base URL.
+        api_key: Optional API key override.
+
+    Returns:
+        Complete MDX string.
+    """
+    from docutrail.core.analyzer import _complete
+    from docutrail.core.prompts import DOC_GEN_PROMPT
+
+    # Serialise step_results for the prompt
+    steps_data = []
+    for sr in step_results:
+        steps_data.append({
+            "iteration": sr.iteration,
+            "page_description": sr.page_description,
+            "wizard_state": sr.wizard_state.model_dump(),
+            "form_fields": [f.model_dump() for f in sr.form_fields],
+            "nav_elements": [n.model_dump() for n in sr.nav_elements],
+            "screenshot_filename": sr.screenshot_filename,
+            "screenshot_label": sr.screenshot_label,
+            "action_taken": sr.action_taken.model_dump() if sr.action_taken else None,
+            "is_done": sr.is_done,
+            "done_reason": sr.done_reason,
+        })
+
+    step_results_text = json.dumps(steps_data, indent=2)
+    after_links_text = json.dumps(after_creation_links or [], indent=2)
+    related_text = json.dumps(related_docs or [], indent=2)
+
+    prompt = DOC_GEN_PROMPT.format(
+        title=title,
+        url=url,
+        goal=goal,
+        app_context=app_context or f"Web application at {url}",
+        screenshot_base_path=screenshot_base_path,
+        step_results=step_results_text,
+        after_creation_links=after_links_text,
+        related_docs=related_text,
+    )
+
+    raw = await _complete(prompt, model, api_base=api_base, api_key=api_key)
+
+    # Strip accidental code fences
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
+        if raw.endswith("```"):
+            raw = raw[: raw.rfind("```")]
+
+    return raw.strip()
+
+
+async def generate_overview_mdx(
+    module_plan: ModulePlan,
+    pages: List[PageSummary],
+    model: str,
+    api_base: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> str:
+    """Generate an overview MDX page for a module — no browser automation needed.
+
+    Args:
+        module_plan: The module plan with doc specs.
+        pages: Crawled page summaries for this module.
+        model: LiteLLM model string.
+        api_base: Optional custom API base URL.
+        api_key: Optional API key override.
+
+    Returns:
+        Complete overview MDX string.
+    """
+    from docutrail.core.analyzer import _complete
+    from docutrail.core.prompts import OVERVIEW_GEN_PROMPT
+
+    # Build page summaries text
+    summaries: list[str] = []
+    for i, p in enumerate(pages, start=1):
+        headings = ", ".join(p.headings[:5]) if p.headings else "(none)"
+        summaries.append(
+            f"Page {i}:\n"
+            f"  URL: {p.url}\n"
+            f"  Title: {p.title}\n"
+            f"  Headings: {headings}\n"
+            f"  Content: {p.visible_text[:400]}\n"
+        )
+
+    # Build related docs list from sibling doc specs
+    related = json.dumps(
+        [{"doc_id": d.doc_id, "title": d.title, "doc_type": d.doc_type}
+         for d in module_plan.docs if d.doc_type != "overview"],
+        indent=2,
+    )
+
+    prompt = OVERVIEW_GEN_PROMPT.format(
+        module_name=module_plan.module_name,
+        module_slug=module_plan.module_slug,
+        module_description=module_plan.description,
+        page_summaries="\n".join(summaries),
+        related_docs=related,
+    )
+
+    raw = await _complete(prompt, model, api_base=api_base, api_key=api_key)
+
+    # Strip accidental code fences
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
+        if raw.endswith("```"):
+            raw = raw[: raw.rfind("```")]
+
+    return raw.strip()
 
 
 def preview_mdx_in_terminal(mdx: str) -> None:

@@ -1,4 +1,11 @@
-"""Playwright-based DOM extractor that produces a PageSnapshot."""
+"""Playwright-based DOM extractor.
+
+Provides two extraction modes:
+- ``extract_page_as_text`` — visible text + ARIA only, no class selectors.
+  Used by the agentic loop — the LLM reads this like a human reads a page.
+- ``extract_page_snapshot`` — full snapshot with markdown + interactables.
+  Used by MDX generation and legacy flow.
+"""
 
 from __future__ import annotations
 
@@ -72,6 +79,86 @@ _HEADINGS_JS = """
     .map(h => `H${h.tagName[1]}: ${h.innerText.trim()}`)
     .filter(t => t.length > 4)
 """
+
+
+_VISIBLE_TEXT_JS = """() => {
+    const result = {};
+
+    result.visible_text = document.body.innerText.slice(0, 6000);
+
+    result.buttons = [...document.querySelectorAll('button,[role="button"]')]
+        .filter(el => el.offsetParent)
+        .map(el => ({
+            text: el.innerText.trim(),
+            aria_label: el.getAttribute('aria-label') || '',
+            disabled: el.disabled || false,
+        }))
+        .filter(b => b.text || b.aria_label);
+
+    result.links = [...document.querySelectorAll('a')]
+        .filter(el => el.offsetParent && el.innerText.trim())
+        .map(el => ({
+            text: el.innerText.trim(),
+            href: el.href,
+        })).slice(0, 40);
+
+    result.form_fields = [...document.querySelectorAll('label')]
+        .filter(el => el.offsetParent)
+        .map(el => {
+            const input = el.control ||
+                (el.htmlFor ? document.getElementById(el.htmlFor) : null);
+            return {
+                label_text: el.innerText.trim(),
+                input_type: input?.type || input?.tagName?.toLowerCase() || 'unknown',
+                placeholder: input?.placeholder || '',
+                required: input?.required || false,
+                options: input?.tagName === 'SELECT'
+                    ? [...input.options].map(o => o.text).filter(Boolean)
+                    : [],
+                aria_describedby: input?.getAttribute('aria-describedby')
+                    ? (document.getElementById(
+                          input.getAttribute('aria-describedby')
+                       )?.innerText?.trim() || '')
+                    : '',
+            };
+        }).filter(f => f.label_text);
+
+    result.headings = [...document.querySelectorAll('h1,h2,h3,h4')]
+        .filter(el => el.offsetParent)
+        .map(el => ({ level: el.tagName, text: el.innerText.trim() }));
+
+    result.aria_landmarks = [...document.querySelectorAll('[role]')]
+        .filter(el => el.offsetParent)
+        .map(el => ({
+            role: el.getAttribute('role'),
+            label: el.getAttribute('aria-label') ||
+                   el.innerText?.trim()?.slice(0, 80),
+        }))
+        .filter(l => l.role);
+
+    result.alerts = [...document.querySelectorAll('[role="alert"],[role="status"]')]
+        .filter(el => el.offsetParent && el.innerText.trim())
+        .map(el => el.innerText.trim());
+
+    return result;
+}"""
+
+
+async def extract_page_as_text(page: Page) -> dict:
+    """Extract everything the user can visually see — no class selectors.
+
+    Uses visible text, ARIA roles, labels, and placeholders only.
+    Output is sent directly to the LLM so it can 'read' the page as a human would.
+
+    Args:
+        page: Active Playwright page.
+
+    Returns:
+        Dict with keys: visible_text, buttons, links, form_fields, headings,
+        aria_landmarks, alerts.
+    """
+    await page.wait_for_load_state("networkidle")
+    return await page.evaluate(_VISIBLE_TEXT_JS)
 
 
 async def extract_page_snapshot(page: Page) -> PageSnapshot:

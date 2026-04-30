@@ -16,3 +16,4 @@ Requires-Dist: questionary
 Requires-Dist: pydantic
 Requires-Dist: python-dotenv
 Requires-Dist: lxml
+Requires-Dist: crawl4ai>=0.8.0

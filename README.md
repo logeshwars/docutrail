@@ -24,16 +24,19 @@ You review the output interactively (CLI) or via REST API (for headless/frontend
 │       └──────────┬───────────────────┘                       │
 │                  ▼                                           │
 │           core/ modules                                      │
-│  ┌────────────────────────────────────┐                      │
-│  │ extractor.py   → DOM → PageSnapshot│                      │
-│  │ analyzer.py    → AI → DetectedSteps│                      │
-│  │ flow_runner.py → Playwright actions│                      │
-│  │ mdx_generator.py → MDX string      │                      │
-│  │ docusaurus_writer.py → file write  │                      │
-│  │ review_loop.py → CLI feedback      │                      │
-│  │ patch_engine.py → revision history │                      │
-│  │ providers.py   → LLM config        │                      │
-│  └────────────────────────────────────┘                      │
+│  ┌─────────────────────────────────────────┐                 │
+│  │ crawler.py        → Crawl4AI BFS crawl  │                 │
+│  │ site_intelligence  → SiteMap + DocPlan   │                 │
+│  │ module_planner.py → module doc planning  │                 │
+│  │ extractor.py      → DOM → PageSnapshot  │                 │
+│  │ analyzer.py       → AI → DetectedSteps  │                 │
+│  │ flow_runner.py    → agentic browser loop│                 │
+│  │ mdx_generator.py  → LLM MDX generation  │                 │
+│  │ docusaurus_writer → file write + sidebar│                 │
+│  │ screenshot.py     → highlight + capture │                 │
+│  │ prompts.py        → all LLM prompts     │                 │
+│  │ providers.py      → LLM config          │                 │
+│  └─────────────────────────────────────────┘                 │
 │                                                              │
 │  models.py  →  all shared Pydantic models                    │
 └──────────────────────────────────────────────────────────────┘
@@ -364,6 +367,80 @@ docutrail run https://app.example.com/signup \
 9. Captures before/after snapshots and optional screenshots
 10. Generates MDX with frontmatter, admonitions, headings detail blocks
 11. Enters the **interactive review loop**
+
+---
+
+### `docutrail module` — Generate docs for a feature module
+
+Generates a complete documentation set for a single feature module: overview page, how-to guides, and reference docs — each as a separate MDX file in a structured folder.
+
+```bash
+docutrail module <URL> --module "Document Stores" [options]
+```
+
+**Options:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--module / -M` | *(required)* | Module name (e.g. `"Document Stores"`) |
+| `--provider / -p` | `gemini` | AI provider key |
+| `--model / -m` | provider default | Override the model |
+| `--max-depth` | `3` | BFS crawl depth limit |
+| `--max-pages` | `50` | Page cap for module crawl |
+| `--output-dir` | `./docutrail-output` | Root output directory |
+
+Plus all auth flags (`--session`, `--storage-state`, `--header`, `--cookies`) and custom model flags (`--base-url`, `--api-key`).
+
+**Example:**
+
+```bash
+docutrail module https://demo-knowledge.moheet.ai \
+  --module "Document Stores" \
+  --provider custom \
+  --model openai/nvidia/nemotron-3-super-120b-a12b \
+  --base-url https://integrate.api.nvidia.com/v1
+```
+
+**What happens:**
+
+1. **Phase 1 — Crawl:** BFS crawl of the site using Crawl4AI to collect page summaries
+2. **Phase 2 — Plan:** LLM analyses pages and creates a module doc plan (overview + how-to guides + references)
+3. **Phase 3 — Generate:** Sequentially generates each doc:
+   - **Overview** — written from page summaries alone (no browser needed)
+   - **How-to guides** — agentic browser loop per guide (navigate, screenshot, capture steps)
+   - **Reference docs** — detailed feature explanations
+4. **Output:** All files written to a module folder with images alongside
+
+**Output folder structure:**
+
+```
+docutrail-output/
+└── document-stores/
+    ├── _category_.json          ← Docusaurus sidebar category
+    ├── overview.mdx             ← What are Document Stores?
+    ├── create-store.mdx         ← How to create a store
+    ├── manage-access.mdx        ← How to manage access control
+    ├── delete-store.mdx         ← How to delete a store
+    └── images/
+        ├── create-store-sidebar.png
+        ├── create-store-step1.png
+        ├── create-store-step2.png
+        └── ...
+```
+
+Each module is self-contained — MDX files reference screenshots via `./images/filename.png`.
+
+---
+
+### `docutrail crawl` — Full-site documentation
+
+Crawls an entire site, analyses structure, and generates docs for every feature flow.
+
+```bash
+docutrail crawl <URL> [options]
+```
+
+Uses Crawl4AI for BFS page discovery, then site intelligence to plan all docs, then generates MDX for each. See `docutrail crawl --help` for all options.
 
 ---
 
@@ -1246,14 +1323,19 @@ docutrail/
 │   │       ├── feedback.py      # POST /jobs/{id}/feedback
 │   │       └── stream.py        # GET /jobs/{id}/stream (SSE)
 │   └── core/
-│       ├── extractor.py         # Playwright DOM extraction
-│       ├── analyzer.py          # LiteLLM step detection
-│       ├── flow_runner.py       # Step execution engine
-│       ├── mdx_generator.py     # MDX builder + terminal preview
+│       ├── crawler.py           # Crawl4AI BFS site crawler
+│       ├── site_intelligence.py # LLM site analysis → SiteMap
+│       ├── module_planner.py    # Module doc planning
+│       ├── extractor.py         # Playwright DOM + visible text extraction
+│       ├── analyzer.py          # LLM step detection + completions
+│       ├── flow_runner.py       # Agentic browser loop
+│       ├── screenshot.py        # Screenshot capture + highlighting
+│       ├── mdx_generator.py     # LLM MDX generation + overview
+│       ├── prompts.py           # All LLM prompt templates
 │       ├── docusaurus_writer.py # File writer + sidebar patcher
 │       ├── review_loop.py       # Interactive CLI feedback loop
 │       ├── patch_engine.py      # Revision history tracker
-│       └── providers.py        # Provider → model map
+│       └── providers.py         # Provider → model map
 ├── requirements.txt
 ├── pyproject.toml
 └── .env.example
