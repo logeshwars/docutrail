@@ -1,0 +1,69 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+wheels/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Mypy / type checkers
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pytype/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# docutrail runtime output
+/tmp/docutrail-api/
+docutrail-output/
+*.mdx.bak
+
+# Browser auth sessions (contain credentials)
+~/.docutrail/sessions/
+
+# Screenshots produced by runs
+*.png
+
+# Playwright browsers (installed separately)
+/playwright-browsers/
+
+# Logs
+*.log
+logs/
+
+# Distribution / packaging
+MANIFEST
