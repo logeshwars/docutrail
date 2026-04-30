@@ -1,0 +1,18 @@
+Metadata-Version: 2.4
+Name: docutrail
+Version: 0.1.0
+Summary: AI-powered trail mapper that turns any web app flow into Docusaurus documentation
+Requires-Python: >=3.11
+Requires-Dist: fastapi
+Requires-Dist: uvicorn[standard]
+Requires-Dist: sse-starlette
+Requires-Dist: playwright
+Requires-Dist: beautifulsoup4
+Requires-Dist: markdownify
+Requires-Dist: litellm
+Requires-Dist: typer[all]
+Requires-Dist: rich
+Requires-Dist: questionary
+Requires-Dist: pydantic
+Requires-Dist: python-dotenv
+Requires-Dist: lxml

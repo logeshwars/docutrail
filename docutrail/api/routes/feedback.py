@@ -121,6 +121,11 @@ async def _handle_approve(job_id: str, job, output_dir: Path) -> None:
             screenshot_paths=screenshot_paths,
         )
 
+    if job.save_path and job.mdx:
+        dest = Path(job.save_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(job.mdx, encoding="utf-8")
+
     await _emit(job_id, JobStatus.COMPLETE, "Documentation approved and finalized.")
 
 

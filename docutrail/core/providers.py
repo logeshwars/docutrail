@@ -15,6 +15,8 @@ PROVIDER_MODELS: dict[str, str] = {
     "mistral": "mistral/mistral-small-latest",
     # claude-code uses the installed `claude` CLI — no API key env var needed
     "claude-code": "sonnet",
+    # custom: full LiteLLM model string supplied via --model (no default)
+    "custom": "",
 }
 
 PROVIDER_API_KEYS: dict[str, str] = {
@@ -25,6 +27,8 @@ PROVIDER_API_KEYS: dict[str, str] = {
     "mistral": "MISTRAL_API_KEY",
     # claude-code authenticates via the Claude Code CLI — no env var required
     "claude-code": "",
+    # custom: optional — key passed via --api-key flag or CUSTOM_API_KEY env var
+    "custom": "CUSTOM_API_KEY",
 }
 
 # claude-code supports these model aliases passed via --model
@@ -41,18 +45,33 @@ def get_model(provider: str, model_override: str | None = None) -> str:
 
     For ``claude-code`` the returned string is prefixed with ``"claude-code:"``
     so the analyzer can route the request to the CLI subprocess backend.
-    For example: ``get_model("claude-code")`` → ``"claude-code:sonnet"``.
+    For ``custom`` the caller **must** supply ``model_override`` — there is no
+    sensible default.
 
     Args:
-        provider: Provider name key (e.g. ``"gemini"`` or ``"claude-code"``).
-        model_override: If provided, use this alias/model instead of default.
+        provider: Provider name key (e.g. ``"gemini"``, ``"claude-code"``,
+            ``"custom"``).
+        model_override: If provided, use this model instead of the default.
 
     Raises:
-        ValueError: If provider is not recognised.
+        ValueError: If provider is unknown, or ``custom`` is used without a
+            ``model_override``.
     """
     if provider not in PROVIDER_MODELS:
         valid = ", ".join(PROVIDER_MODELS.keys())
         raise ValueError(f"Unknown provider '{provider}'. Valid options: {valid}")
+
+    if provider == "custom":
+        if not model_override:
+            raise ValueError(
+                "Provider 'custom' requires --model with a full LiteLLM model string.\n"
+                "Examples:\n"
+                "  nvidia_nim/meta/llama-3.1-70b-instruct\n"
+                "  ollama/llama3\n"
+                "  together_ai/togethercomputer/llama-2-70b\n"
+                "  openai/my-local-model  (with --base-url http://localhost:1234/v1)"
+            )
+        return model_override
 
     base = model_override or PROVIDER_MODELS[provider]
 
@@ -89,6 +108,12 @@ def validate_api_key(provider: str) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        return
+
+    if provider == "custom":
+        # Key is optional — Ollama and similar local endpoints need no key.
+        # If CUSTOM_API_KEY is set we use it; if not, litellm will use whatever
+        # is passed via the --api-key flag at call time.
         return
 
     env_var = PROVIDER_API_KEYS[provider]

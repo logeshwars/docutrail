@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 
 from docutrail.api import job_store
 from docutrail.api.schemas import CreateJobRequest, CreateJobResponse, JobResponse
-from docutrail.core.analyzer import analyze_steps
+from docutrail.core.analyzer import analyze_steps, generate_doc_with_llm
 from docutrail.core.extractor import extract_page_snapshot
 from docutrail.core.flow_runner import run_flow
 from docutrail.core.mdx_generator import generate_mdx
@@ -56,12 +56,36 @@ async def process_job(job_id: str) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        # ── 0. Validate goal ──────────────────────────────────────────────
+        from docutrail.core.analyzer import validate_goal
+
+        goal_result = await validate_goal(
+            job.goal, job.model,
+            api_base=job.api_base_url,
+            api_key=job.custom_api_key,
+        )
+        if not goal_result.valid:
+            msg = f"Invalid goal: {goal_result.reason}"
+            if goal_result.suggestion:
+                msg += f" Suggestion: {goal_result.suggestion}"
+            await _emit(job_id, JobStatus.FAILED, msg)
+            await job_store.update_job(job_id, error=msg, updated_at=_now())
+            return
+
         # ── 1. Extract ────────────────────────────────────────────────────
         await _emit(job_id, JobStatus.EXTRACTING, "Launching browser and extracting DOM…")
 
         async with async_playwright() as pw:
+            from docutrail.core.auth import build_browser_context
+
             browser = await pw.chromium.launch(headless=True)
-            page = await browser.new_page()
+            context = await build_browser_context(
+                browser,
+                storage_state=job.storage_state_path,
+                extra_headers=job.extra_headers,
+                cookies_path=job.cookies_path,
+            )
+            page = await context.new_page()
 
             try:
                 await page.goto(job.url, wait_until="networkidle", timeout=30_000)
@@ -73,7 +97,11 @@ async def process_job(job_id: str) -> None:
 
             # ── 2. Analyze ────────────────────────────────────────────────
             await _emit(job_id, JobStatus.ANALYZING, "Detecting steps with AI…")
-            steps = await analyze_steps(snapshot, job.goal, job.model)
+            steps = await analyze_steps(
+                snapshot, job.goal, job.model,
+                api_base=job.api_base_url,
+                api_key=job.custom_api_key,
+            )
             await job_store.update_job(job_id, steps=steps, updated_at=_now())
             await _emit(
                 job_id,
@@ -98,9 +126,14 @@ async def process_job(job_id: str) -> None:
                 )
 
             # ── 4. Generate MDX ───────────────────────────────────────────
-            await _emit(job_id, JobStatus.GENERATING, "Generating MDX documentation…")
+            await _emit(job_id, JobStatus.GENERATING, "Generating MDX documentation with AI…")
             doc_id = f"guide-{job_id[:8]}"
-            mdx = generate_mdx(snapshot.title, job.goal, doc_id, states)
+            mdx = await generate_doc_with_llm(
+                snapshot.title, job.goal, states, job.model,
+                api_base=job.api_base_url, api_key=job.custom_api_key,
+            )
+            if mdx is None:
+                mdx = generate_mdx(snapshot.title, job.goal, doc_id, states)
 
             await job_store.update_job(
                 job_id,
@@ -157,6 +190,12 @@ async def create_job(request: CreateJobRequest) -> CreateJobResponse:
         created_at=now,
         updated_at=now,
         docusaurus_path=request.docusaurus_path,
+        save_path=request.save_path,
+        storage_state_path=request.storage_state_path,
+        extra_headers=request.extra_headers,
+        cookies_path=request.cookies_path,
+        api_base_url=request.api_base_url,
+        custom_api_key=request.custom_api_key,
     )
 
     await job_store.create_job(job)

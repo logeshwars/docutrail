@@ -129,6 +129,7 @@ MISTRAL_API_KEY=...
 | `groq` | `groq/llama-3.3-70b-versatile` | `GROQ_API_KEY` | |
 | `mistral` | `mistral/mistral-small-latest` | `MISTRAL_API_KEY` | |
 | `claude-code` | `sonnet` | *(none)* | Uses installed Claude Code CLI |
+| `custom` | *(required via `--model`)* | `CUSTOM_API_KEY` *(optional)* | Any LiteLLM-compatible model |
 
 Override the model for any provider:
 
@@ -269,6 +270,8 @@ docutrail run <URL> --goal "<what this guide explains>" [options]
 
 **Options:**
 
+**Output flags:**
+
 | Flag | Default | Description |
 |---|---|---|
 | `--goal / -g` | *(required)* | What the guide should document |
@@ -276,8 +279,35 @@ docutrail run <URL> --goal "<what this guide explains>" [options]
 | `--model / -m` | provider default | Override the model |
 | `--screenshots / -s` | `false` | Capture PNG screenshots per step |
 | `--docusaurus / -d` | — | Path to Docusaurus project root |
+| `--save-to` | — | Save MDX to an exact file path |
 | `--output-only` | `false` | Print MDX to stdout, skip file writing |
 | `--output-dir` | `./docutrail-output` | Directory for screenshots and history |
+
+**Auth flags:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--session` | auto-detect | Domain of a saved session (e.g. `app.example.com`) |
+| `--storage-state` | — | Path to Playwright storage-state JSON (overrides `--session`) |
+| `--header` | — | HTTP header to inject, `"Key: Value"` format (repeatable) |
+| `--cookies` | — | Path to cookies JSON file |
+
+**Custom model flags:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--base-url` | — | Custom API base URL (Ollama, NVIDIA NIM, vLLM, LM Studio, etc.) |
+| `--api-key` | `CUSTOM_API_KEY` env | API key for the custom endpoint |
+
+**Output priority:**
+
+| Flag used | What happens |
+|---|---|
+| `--output-only` | MDX printed to stdout, no files written |
+| `--docusaurus` | Full Docusaurus integration (MDX + screenshots + sidebar) |
+| `--save-to` | MDX written to exact path, parent dirs created automatically |
+| Both `--docusaurus` + `--save-to` | Both outputs written independently |
+| Neither | MDX written to `--output-dir/<doc_id>.mdx` (default fallback) |
 
 **Example — generate docs and write to Docusaurus:**
 
@@ -288,6 +318,29 @@ docutrail run https://github.com/login \
   --screenshots \
   --docusaurus ~/projects/my-docs-site
 ```
+
+**Example — save to an exact file path:**
+
+```bash
+docutrail run https://app.example.com/signup \
+  --goal "How to create an account" \
+  --provider gemini \
+  --save-to ~/docs/signup-guide.mdx
+```
+
+Supports any path — `~` is expanded, parent directories are created automatically. Use `.md` or `.mdx` extension — whatever your project needs.
+
+**Example — save to a local path AND write to Docusaurus simultaneously:**
+
+```bash
+docutrail run https://app.example.com/signup \
+  --goal "How to create an account" \
+  --provider gemini \
+  --save-to ~/backup/signup-guide.mdx \
+  --docusaurus ~/projects/my-docs-site
+```
+
+Both outputs are written. `--save-to` and `--docusaurus` are independent.
 
 **Example — print MDX to stdout:**
 
@@ -408,9 +461,24 @@ curl -X POST http://localhost:8000/jobs \
     "goal": "How to log in to GitHub",
     "provider": "gemini",
     "screenshots": true,
-    "docusaurus_path": "/path/to/docusaurus"
+    "docusaurus_path": "/path/to/docusaurus",
+    "save_path": "/home/user/docs/github-login.mdx"
   }'
 ```
+
+**Request fields:**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `url` | string | *(required)* | Target URL to crawl |
+| `goal` | string | *(required)* | What the guide should document |
+| `provider` | string | `"gemini"` | AI provider key |
+| `model` | string | `null` | Override the default model |
+| `screenshots` | bool | `false` | Capture screenshots per step |
+| `docusaurus_path` | string | `null` | Docusaurus root — writes MDX + patches sidebar on approve |
+| `save_path` | string | `null` | Exact file path to save MDX on approve (e.g. `/home/user/docs/guide.mdx`) |
+
+`save_path` and `docusaurus_path` are independent — both can be set in the same job.
 
 Response:
 
@@ -670,6 +738,375 @@ curl http://localhost:8000/providers
 
 ---
 
+## Custom Models
+
+Use `--provider custom` with `--model` set to any [LiteLLM-compatible model string](https://docs.litellm.ai/docs/providers). This covers NVIDIA NIM, Ollama, LM Studio, vLLM, Together AI, Replicate, Hugging Face, and any OpenAI-compatible endpoint.
+
+---
+
+### New flags (available on `run` and `preview`)
+
+| Flag | Description |
+|---|---|
+| `--base-url <url>` | Custom API base URL for self-hosted or third-party endpoints |
+| `--api-key <key>` | API key for the custom endpoint (prefer `CUSTOM_API_KEY` env var) |
+
+---
+
+### Ollama (local, no key needed)
+
+```bash
+# Pull a model first
+ollama pull llama3
+
+# Run docutrail with it
+docutrail run https://app.example.com/login \
+  --goal "How to log in" \
+  --provider custom \
+  --model ollama/llama3 \
+  --base-url http://localhost:11434
+```
+
+---
+
+### NVIDIA NIM
+
+```bash
+docutrail run https://app.example.com/login \
+  --goal "How to log in" \
+  --provider custom \
+  --model nvidia_nim/meta/llama-3.1-70b-instruct \
+  --base-url https://integrate.api.nvidia.com/v1 \
+  --api-key nvapi-...
+
+# Or set key in env to avoid shell history exposure
+export CUSTOM_API_KEY=nvapi-...
+docutrail run https://app.example.com/login \
+  --goal "How to log in" \
+  --provider custom \
+  --model nvidia_nim/meta/llama-3.1-70b-instruct \
+  --base-url https://integrate.api.nvidia.com/v1
+```
+
+---
+
+### LM Studio
+
+```bash
+# LM Studio runs an OpenAI-compatible server on port 1234 by default
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model openai/local-model \
+  --base-url http://localhost:1234/v1
+```
+
+---
+
+### vLLM
+
+```bash
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model openai/meta-llama/Llama-3.1-8B-Instruct \
+  --base-url http://localhost:8000/v1
+```
+
+---
+
+### Together AI
+
+```bash
+export CUSTOM_API_KEY=your-together-key
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model together_ai/togethercomputer/llama-2-70b-chat
+```
+
+---
+
+### Replicate
+
+```bash
+export CUSTOM_API_KEY=your-replicate-token
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model replicate/meta/llama-3-8b-instruct
+```
+
+---
+
+### Hugging Face Inference API
+
+```bash
+export CUSTOM_API_KEY=hf_...
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model huggingface/meta-llama/Llama-2-7b-chat-hf
+```
+
+---
+
+### Any OpenAI-Compatible Endpoint
+
+If a service exposes an OpenAI-compatible `/v1/chat/completions` endpoint, prefix the model name with `openai/` and pass `--base-url`:
+
+```bash
+docutrail run https://app.example.com \
+  --goal "How to use this app" \
+  --provider custom \
+  --model openai/my-model-name \
+  --base-url https://my-custom-api.example.com/v1 \
+  --api-key my-key
+```
+
+---
+
+### Via REST API
+
+```bash
+curl -X POST http://localhost:8000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://app.example.com",
+    "goal": "How to use this app",
+    "provider": "custom",
+    "model": "nvidia_nim/meta/llama-3.1-70b-instruct",
+    "api_base_url": "https://integrate.api.nvidia.com/v1",
+    "custom_api_key": "nvapi-..."
+  }'
+```
+
+| API field | Type | Description |
+|---|---|---|
+| `api_base_url` | string | Custom API base URL |
+| `custom_api_key` | string | API key for the custom endpoint |
+
+> **Security note:** Avoid passing `custom_api_key` in API requests from untrusted clients. Set `CUSTOM_API_KEY` in the server's environment instead and omit it from the request body.
+
+---
+
+### Quick Reference: Model String Format
+
+LiteLLM model strings follow the pattern `<provider>/<model-name>`:
+
+| Provider | Example model string |
+|---|---|
+| Ollama | `ollama/llama3`, `ollama/mistral`, `ollama/codellama` |
+| NVIDIA NIM | `nvidia_nim/meta/llama-3.1-70b-instruct` |
+| Together AI | `together_ai/togethercomputer/llama-2-70b-chat` |
+| Replicate | `replicate/meta/llama-3-8b-instruct` |
+| Hugging Face | `huggingface/meta-llama/Llama-2-7b-chat-hf` |
+| OpenAI-compat | `openai/<model-name>` + `--base-url` |
+| vLLM | `openai/<model-name>` + `--base-url http://localhost:8000/v1` |
+| LM Studio | `openai/<model-name>` + `--base-url http://localhost:1234/v1` |
+
+Full list: [docs.litellm.ai/docs/providers](https://docs.litellm.ai/docs/providers)
+
+---
+
+## Authentication
+
+Many pages you want to document are behind a login. docutrail supports three complementary auth mechanisms that can be combined freely.
+
+---
+
+### Option 1 — Saved Sessions (recommended)
+
+The most reliable approach. Works for any login mechanism: OAuth, SSO, MFA, magic links — anything where a human can log in through a real browser.
+
+**How it works:**
+
+1. docutrail opens a headed (visible) browser at your URL
+2. You log in normally
+3. docutrail saves the full browser auth state — cookies, localStorage, sessionStorage — to `~/.docutrail/sessions/<domain>.json`
+4. Future runs for the same domain automatically reuse that state
+
+**Save a session:**
+
+```bash
+docutrail auth save https://app.example.com
+```
+
+A browser window opens. Log in, then press Enter in the terminal. The session is saved.
+
+**List saved sessions:**
+
+```bash
+docutrail auth list
+```
+
+```
+┌─────────────────────┬─────────┬──────────────────────────────────────────────────┐
+│ Domain              │ Cookies │ File                                             │
+├─────────────────────┼─────────┼──────────────────────────────────────────────────┤
+│ app.example.com     │ 12      │ ~/.docutrail/sessions/app.example.com.json       │
+│ staging.myapp.io    │ 7       │ ~/.docutrail/sessions/staging.myapp.io.json      │
+└─────────────────────┴─────────┴──────────────────────────────────────────────────┘
+```
+
+**Remove a session:**
+
+```bash
+docutrail auth remove app.example.com
+```
+
+**Auto-detection:**
+
+When you run `docutrail run https://app.example.com/...`, docutrail automatically checks if a saved session exists for `app.example.com` and loads it — no extra flag needed.
+
+**Explicit session override:**
+
+```bash
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --session app.example.com
+```
+
+**Point directly to a storage-state file:**
+
+```bash
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --storage-state ~/my-auth-state.json
+```
+
+The storage-state file is standard Playwright format — you can also export it from any Playwright test script:
+```javascript
+await context.storageState({ path: 'auth-state.json' });
+```
+
+---
+
+### Option 2 — HTTP Headers
+
+Inject headers on every browser request. Useful for bearer token auth, API keys in headers, or custom session tokens.
+
+```bash
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --header "Authorization: Bearer eyJhbGci..."
+
+# Multiple headers — repeat the flag
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --header "Authorization: Bearer eyJhbGci..." \
+  --header "X-Tenant-ID: acme-corp"
+```
+
+---
+
+### Option 3 — Cookies File
+
+Load cookies from a JSON file. Accepts two formats:
+
+**Plain list (standard):**
+```json
+[
+  {
+    "name": "session_id",
+    "value": "abc123",
+    "domain": "app.example.com",
+    "path": "/"
+  }
+]
+```
+
+**Playwright native export format:**
+```json
+{
+  "cookies": [...],
+  "origins": [...]
+}
+```
+
+Export cookies from Chrome DevTools → Application → Cookies, or use a browser extension like EditThisCookie.
+
+```bash
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --cookies ~/my-cookies.json
+```
+
+---
+
+### Combining Auth Methods
+
+All three methods can be used together in one command:
+
+```bash
+docutrail run https://app.example.com/dashboard \
+  --goal "How to use the dashboard" \
+  --session app.example.com \
+  --header "X-Tenant-ID: acme-corp" \
+  --cookies ~/extra-cookies.json
+```
+
+Priority when multiple are set: `--storage-state` > `--session` > auto-detect.
+
+---
+
+### Auth CLI Flags (on `run` and `preview`)
+
+| Flag | Description |
+|---|---|
+| `--session <domain>` | Load a saved session by domain name |
+| `--storage-state <path>` | Load Playwright storage-state JSON directly (overrides `--session`) |
+| `--header "Key: Value"` | Inject HTTP header (repeatable) |
+| `--cookies <path>` | Load cookies from JSON file |
+
+---
+
+### Auth via REST API
+
+All auth options are available as fields on `POST /jobs`:
+
+```bash
+curl -X POST http://localhost:8000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://app.example.com/dashboard",
+    "goal": "How to use the dashboard",
+    "provider": "gemini",
+    "storage_state_path": "/home/user/.docutrail/sessions/app.example.com.json",
+    "extra_headers": {
+      "Authorization": "Bearer eyJhbGci...",
+      "X-Tenant-ID": "acme-corp"
+    },
+    "cookies_path": "/home/user/cookies.json"
+  }'
+```
+
+| API field | Type | Description |
+|---|---|---|
+| `storage_state_path` | string | Absolute path to Playwright storage-state JSON |
+| `extra_headers` | object | Key-value map of HTTP headers to inject |
+| `cookies_path` | string | Absolute path to cookies JSON file |
+
+> **Note:** The API server reads these paths from its own filesystem. Ensure the files are accessible to the server process.
+
+---
+
+### Session File Location
+
+Sessions are stored in `~/.docutrail/sessions/` — one file per domain:
+
+```
+~/.docutrail/
+└── sessions/
+    ├── app.example.com.json
+    ├── staging.myapp.io.json
+    └── admin.internal.json
+```
+
+Each file is a standard Playwright storage-state JSON containing cookies, localStorage, and sessionStorage for that domain. You can copy these files between machines or check them into a secrets manager (they contain auth tokens — treat them like passwords).
+
+---
+
 ## Docusaurus Integration
 
 When you provide a `--docusaurus` path (CLI) or `docusaurus_path` (API), docutrail:
@@ -832,6 +1269,8 @@ docutrail/
 | Page load timeout | Retries once, then fails job |
 | AI returns invalid JSON | Retries once with a stricter prompt, then fails |
 | Missing API key | Exits immediately with the exact env var name |
+| `--storage-state` file not found | Warning printed, crawl proceeds without auth |
+| `--cookies` file malformed JSON | Raises error before browser launches |
 | `claude-code` CLI not on PATH | Exits with install link and `claude login` reminder |
 | `claude` CLI exits non-zero | Error message from stderr surfaced as `RuntimeError` |
 | Missing Docusaurus path/structure | Fails with a clear path-specific message |

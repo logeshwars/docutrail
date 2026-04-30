@@ -43,6 +43,8 @@ class FlowState(BaseModel):
     step: DetectedStep
     snapshot_before: Optional[PageSnapshot] = None
     snapshot_after: Optional[PageSnapshot] = None
+    # Snapshots captured while walking through a wizard (one per wizard page)
+    wizard_snapshots: list[PageSnapshot] = []
     screenshot_path: Optional[str] = None
     executed: bool = False
     skipped: bool = False
@@ -112,3 +114,11 @@ class Job(BaseModel):
     updated_at: str
     revision_history_path: Optional[str] = None
     docusaurus_path: Optional[str] = None
+    save_path: Optional[str] = None
+    # Auth
+    storage_state_path: Optional[str] = None
+    extra_headers: Optional[dict[str, str]] = None
+    cookies_path: Optional[str] = None
+    # Custom model
+    api_base_url: Optional[str] = None
+    custom_api_key: Optional[str] = None

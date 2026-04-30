@@ -1,0 +1,19 @@
+{
+  "doc_id": "guide-052bb9e9",
+  "url": "",
+  "goal": "",
+  "provider": "",
+  "revisions": [
+    {
+      "version": 1,
+      "timestamp": "2026-04-29T18:03:22.435759+00:00",
+      "feedback_type": "Step description is wrong",
+      "changes_summary": "Edited descriptions for steps [1, 2, 3]",
+      "affected_steps": [
+        1,
+        2,
+        3
+      ]
+    }
+  ]
+}

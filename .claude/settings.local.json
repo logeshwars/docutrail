@@ -1,7 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python:*)"
+      "Bash(python:*)",
+      "Bash(claude --bare --output-format json --model haiku -p -)",
+      "Bash(claude --output-format json --model haiku -p -)"
     ]
   }
 }

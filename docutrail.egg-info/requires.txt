@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+sse-starlette
+playwright
+beautifulsoup4
+markdownify
+litellm
+typer[all]
+rich
+questionary
+pydantic
+python-dotenv
+lxml

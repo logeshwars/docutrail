@@ -81,20 +81,6 @@ def generate_mdx(
             "",
         ]
 
-        # Page headings detail block (from after-snapshot when available)
-        snapshot = state.snapshot_after or state.snapshot_before
-        if snapshot and snapshot.headings:
-            headings_md = "\n".join(f"- {h}" for h in snapshot.headings)
-            lines += [
-                "<details>",
-                "<summary>Page headings at this step</summary>",
-                "",
-                headings_md,
-                "",
-                "</details>",
-                "",
-            ]
-
         # Screenshot
         if state.screenshot_path:
             img_name = Path(state.screenshot_path).name
